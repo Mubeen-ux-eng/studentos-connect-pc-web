@@ -1,302 +1,277 @@
-let sessionState = {
-    connected: false,
-    paused: false,
-    peer: null,
-    activeConn: null,
-    peerId: "",
-    token: "",
-    tempCode: "",
-    slideNumber: 1,
-    transferCancelled: false
-  };
-  
-  function generateRandomToken(length) {
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let out = "";
+// StudentOS PC Web Companion — Instant QR + 6-Char Code + PeerJS WebRTC Bridge
+(function () {
+  const CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // Ambiguity-free characters (no 0/O or 1/I)
+  let peer = null;
+  let activeConn = null;
+  let currentCode = "";
+  let isPaused = false;
+
+  // DOM Elements
+  const pairingView = document.getElementById("pairingView");
+  const workspaceView = document.getElementById("workspaceView");
+  const qrContainer = document.getElementById("qrContainer");
+  const tempCodeText = document.getElementById("tempCodeText");
+  const statusBadge = document.getElementById("statusBadge");
+  const statusText = document.getElementById("statusText");
+  const connectedDeviceName = document.getElementById("connectedDeviceName");
+
+  const btnNewCode = document.getElementById("btnNewCode");
+  const btnCopyCode = document.getElementById("btnCopyCode");
+  const btnSimulateConnect = document.getElementById("btnSimulateConnect");
+
+  function generateCode(length = 6) {
+    let result = "";
+    const array = new Uint32Array(length);
+    window.crypto.getRandomValues(array);
     for (let i = 0; i < length; i++) {
-      out += chars.charAt(Math.floor(Math.random() * chars.length));
+      result += CHARS[array[i] % CHARS.length];
     }
-    return out;
+    return result;
   }
-  
-  // 1. Initialize Free PeerJS Node (Uses public PeerJS signaling server at $0 cost)
-  function initPeerBridge() {
-    if (sessionState.peer) {
-      sessionState.peer.destroy();
-    }
-  
-    const rawCode = generateRandomToken(6);
-    sessionState.tempCode = rawCode.slice(0, 3) + "-" + rawCode.slice(3);
-    sessionState.token = generateRandomToken(12);
-    // Deterministic Peer ID so phone can connect via QR OR by typing the 6-char code!
-    const deterministicPeerId = "studentos-pc-" + rawCode.toLowerCase();
-  
-    const peer = new Peer(deterministicPeerId, { debug: 1 });
-    sessionState.peer = peer;
-  
-    peer.on("open", (id) => {
-      sessionState.peerId = id;
-      renderQrAndPayload(rawCode, id);
-      setBridgeStatus("Ready • Scan QR or enter code " + sessionState.tempCode + " on phone");
-    });
-  
-    // Fires automatically when your Android phone connects!
-    peer.on("connection", (conn) => {
-      sessionState.activeConn = conn;
-      setupDataChannel(conn);
-    });
-  
-    peer.on("error", (err) => {
-      console.warn("PeerJS notice:", err);
-      setBridgeStatus("Bridge notice: " + err.type + " (Click Refresh if needed)");
-    });
-  }
-  
-  function renderQrAndPayload(rawCode, peerId) {
-    const pcName = (document.getElementById("pcNameInput").value || "DESKTOP-STUDENTOS").trim();
-  
-    // Matches Android ConnectPcEngine.parseQrPayload() + includes peerId for live WebRTC
-    const payload = {
-      app: "StudentOS-PC",
-      id: peerId,
-      peerId: peerId,
-      name: pcName,
-      ip: window.location.hostname || "web-bridge",
-      port: 8999,
-      token: sessionState.token,
-      code: rawCode
-    };
-  
-    document.getElementById("tempCodeDisplay").textContent = sessionState.tempCode;
-    document.getElementById("rawPayloadPreview").textContent = JSON.stringify(payload, null, 2);
-  
-    const qrContainer = document.getElementById("qrcode");
+
+  function renderQrCode(payloadString) {
+    if (!qrContainer) return;
     qrContainer.innerHTML = "";
-    new QRCode(qrContainer, {
-      text: JSON.stringify(payload),
-      width: 152,
-      height: 152,
-      colorDark: "#0f172a",
-      colorLight: "#ffffff",
-      correctLevel: QRCode.CorrectLevel.M
-    });
-  }
-  
-  // 2. Handle Live Incoming & Outgoing Data Over WebRTC
-  function setupDataChannel(conn) {
-    conn.on("open", () => {
-      sessionState.connected = true;
-      sessionState.paused = false;
-      updateConnectionUI();
-      setBridgeStatus("Live WebRTC tunnel open with Android phone!");
-      conn.send({
-        type: "HANDSHAKE_ACK",
-        pcName: (document.getElementById("pcNameInput").value || "DESKTOP-STUDENTOS").trim()
-      });
-    });
-  
-    conn.on("data", (packet) => {
-      if (!packet || sessionState.paused) return;
-  
-      if (packet.type === "CLIPBOARD") {
-        document.getElementById("clipboardTextarea").value = packet.text || "";
-        document.getElementById("clipboardFeedback").textContent =
-          "Received text from phone (" + (packet.text || "").length + " chars)!";
-      } else if (packet.type === "LINK") {
-        addSharedLinkItem(packet.url, "Received from Phone");
-      } else if (packet.type === "SLIDE_CMD") {
-        applySlideCommand(packet.action || "Next Slide");
-      } else if (packet.type === "FILE") {
-        receiveFileFromPhone(packet.fileName, packet.mimeType, packet.data);
+
+    // Primary: Local QRCode.js library
+    if (typeof QRCode !== "undefined") {
+      try {
+        new QRCode(qrContainer, {
+          text: payloadString,
+          width: 210,
+          height: 210,
+          colorDark: "#0F172A",
+          colorLight: "#FFFFFF",
+          correctLevel: QRCode.CorrectLevel.M
+        });
+        return;
+      } catch (e) {
+        console.warn("QRCode.js failed, using SVG/Image fallback:", e);
       }
+    }
+
+    // Fallback: Zero-dependency QR image if CDN script was blocked
+    const img = document.createElement("img");
+    img.src =
+      "https://api.qrserver.com/v1/create-qr-code/?size=210x210&data=" +
+      encodeURIComponent(payloadString);
+    img.alt = "StudentOS Pairing QR Code";
+    img.width = 210;
+    img.height = 210;
+    img.style.borderRadius = "12px";
+    qrContainer.appendChild(img);
+  }
+
+  function setStatus(connected, label) {
+    if (statusText) statusText.textContent = label;
+    if (statusBadge) {
+      statusBadge.classList.toggle("connected", connected);
+    }
+  }
+
+  function showDashboard(deviceName) {
+    if (connectedDeviceName) {
+      connectedDeviceName.textContent = deviceName || "StudentOS Android";
+    }
+    if (pairingView) pairingView.classList.add("hidden");
+    if (workspaceView) workspaceView.classList.remove("hidden");
+    setStatus(true, "Connected • " + (deviceName || "Android Phone"));
+  }
+
+  function showPairingScreen() {
+    if (workspaceView) workspaceView.classList.add("hidden");
+    if (pairingView) pairingView.classList.remove("hidden");
+    setStatus(false, "Waiting for phone (" + currentCode + ")");
+  }
+
+  function startNewPairingSession() {
+    // Clean up previous PeerJS session
+    if (activeConn) {
+      try { activeConn.close(); } catch (e) {}
+      activeConn = null;
+    }
+    if (peer) {
+      try { peer.destroy(); } catch (e) {}
+      peer = null;
+    }
+
+    // 1. Immediately generate & display new 6-char code and QR code (never waits on network)
+    currentCode = generateCode(6);
+    if (tempCodeText) {
+      tempCodeText.textContent = currentCode;
+    }
+
+    const qrPayload = JSON.stringify({
+      app: "StudentOS-PC",
+      id: "pc-" + currentCode,
+      name: "StudentOS Web PC (" + currentCode + ")",
+      ip: "WebRTC",
+      port: 443,
+      code: currentCode,
+      token: currentCode
     });
-  
-    conn.on("close", () => {
-      sessionState.connected = false;
-      sessionState.activeConn = null;
-      updateConnectionUI();
-      initPeerBridge();
-    });
-  }
-  
-  function receiveFileFromPhone(fileName, mimeType, arrayBuffer) {
-    const blob = new Blob([arrayBuffer], { type: mimeType || "application/octet-stream" });
-    const downloadUrl = URL.createObjectURL(blob);
-  
-    const li = document.createElement("li");
-    li.innerHTML = `
-      <span><strong>Mobile → PC:</strong> ${fileName}</span>
-      <a href="${downloadUrl}" download="${fileName}" class="btn btn-primary btn-sm">Download</a>
-    `;
-    document.getElementById("transferHistoryList").prepend(li);
-  }
-  
-  function setBridgeStatus(msg) {
-    const el = document.getElementById("peerBridgeStatus");
-    if (el) el.textContent = msg;
-  }
-  
-  function updateConnectionUI() {
-    const pill = document.getElementById("connectionPill");
-    const statusText = document.getElementById("connectionStatusText");
-    const pairingView = document.getElementById("pairingView");
-    const workspaceView = document.getElementById("workspaceView");
-  
-    if (!sessionState.connected) {
-      pill.className = "status-pill status-offline";
-      statusText.textContent = "Waiting for Phone";
-      pairingView.classList.remove("hidden");
-      workspaceView.classList.add("hidden");
+
+    renderQrCode(qrPayload);
+    showPairingScreen();
+
+    // 2. Open PeerJS listener on "studentos-pc-<CODE>"
+    if (typeof Peer === "undefined") {
+      setStatus(false, "Code ready: " + currentCode + " (Offline preview)");
       return;
     }
-  
-    pairingView.classList.add("hidden");
-    workspaceView.classList.remove("hidden");
-  
-    if (sessionState.paused) {
-      pill.className = "status-pill status-paused";
-      statusText.textContent = "Sharing Paused";
-      document.getElementById("privacyStatusDesc").textContent = "All file, clipboard, and link sharing is paused.";
-      document.getElementById("btnPauseSharing").textContent = "Resume Sharing";
-    } else {
-      pill.className = "status-pill status-online";
-      statusText.textContent = "Connected • Android Phone";
-      document.getElementById("privacyStatusDesc").textContent = "Live encrypted peer-to-peer session active.";
-      document.getElementById("btnPauseSharing").textContent = "Pause Sharing";
-    }
-  }
-  
-  function ensureActiveSession() {
-    if (!sessionState.connected) return false;
-    if (sessionState.paused) {
-      alert("Sharing is paused. Click 'Resume Sharing' first.");
-      return false;
-    }
-    return true;
-  }
-  
-  // Button Event Wiring
-  document.getElementById("btnRegenerate").addEventListener("click", initPeerBridge);
-  
-  document.getElementById("btnCopyPayload").addEventListener("click", () => {
-    navigator.clipboard.writeText(document.getElementById("rawPayloadPreview").textContent);
-    alert("QR JSON payload copied!");
-  });
-  
-  document.getElementById("btnSimulatePhoneConnect").addEventListener("click", () => {
-    sessionState.connected = true;
-    sessionState.paused = false;
-    updateConnectionUI();
-  });
-  
-  document.getElementById("btnPauseSharing").addEventListener("click", () => {
-    sessionState.paused = !sessionState.paused;
-    if (sessionState.activeConn && sessionState.activeConn.open) {
-      sessionState.activeConn.send({ type: "PRIVACY_PAUSE", paused: sessionState.paused });
-    }
-    updateConnectionUI();
-  });
-  
-  document.getElementById("btnQuickDisconnect").addEventListener("click", () => {
-    if (confirm("Disconnect from your Android phone immediately?")) {
-      if (sessionState.activeConn) sessionState.activeConn.close();
-      sessionState.connected = false;
-      sessionState.paused = false;
-      updateConnectionUI();
-      initPeerBridge();
-    }
-  });
-  
-  // Send Real Files from PC -> Mobile
-  document.getElementById("pcFileInput").addEventListener("change", async (e) => {
-    if (!ensureActiveSession()) return;
-    const files = Array.from(e.target.files);
-    if (!files.length) return;
-  
-    const box = document.getElementById("transferProgressBox");
-    box.classList.remove("hidden");
-  
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      document.getElementById("transferFileName").textContent = `PC → Mobile: ${file.name}`;
-      document.getElementById("transferPercent").textContent = "50%";
-      document.getElementById("transferFill").style.width = "50%";
-  
-      if (sessionState.activeConn && sessionState.activeConn.open) {
-        const buffer = await file.arrayBuffer();
-        sessionState.activeConn.send({
-          type: "FILE",
-          fileName: file.name,
-          mimeType: file.type,
-          data: buffer
-        });
+
+    const peerId = "studentos-pc-" + currentCode;
+    peer = new Peer(peerId, {
+      debug: 1,
+      config: {
+        iceServers: [
+          { urls: "stun:stun.l.google.com:19302" },
+          { urls: "stun:stun1.l.google.com:19302" }
+        ]
       }
-  
-      document.getElementById("transferPercent").textContent = "100%";
-      document.getElementById("transferFill").style.width = "100%";
-  
-      const li = document.createElement("li");
-      li.innerHTML = `<span><strong>PC → Mobile:</strong> ${file.name}</span><span style="color:#059669;font-weight:700;">Sent ✓</span>`;
-      document.getElementById("transferHistoryList").prepend(li);
-    }
-  
-    setTimeout(() => box.classList.add("hidden"), 600);
-    e.target.value = "";
-  });
-  
-  // Two-Way Clipboard Sync
-  document.getElementById("btnSendClipboard").addEventListener("click", () => {
-    if (!ensureActiveSession()) return;
-    const text = document.getElementById("clipboardTextarea").value.trim();
-    if (!text) return;
-  
-    if (sessionState.activeConn && sessionState.activeConn.open) {
-      sessionState.activeConn.send({ type: "CLIPBOARD", text });
-    }
-    document.getElementById("clipboardFeedback").textContent = `Sent ${text.length} characters to phone.`;
-  });
-  
-  document.getElementById("btnReadPcClipboard").addEventListener("click", async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      document.getElementById("clipboardTextarea").value = text;
-      document.getElementById("clipboardFeedback").textContent = "Pasted text from PC clipboard.";
-    } catch {
-      document.getElementById("clipboardFeedback").textContent = "Press Ctrl+V inside the box to paste manually.";
-    }
-  });
-  
-  // Instant Link Sharing
-  document.getElementById("btnSendLink").addEventListener("click", () => {
-    if (!ensureActiveSession()) return;
-    let url = document.getElementById("linkShareInput").value.trim();
-    if (!url) return;
-    if (!/^https?:\/\//i.test(url)) url = "https://" + url;
-  
-    if (sessionState.activeConn && sessionState.activeConn.open) {
-      sessionState.activeConn.send({ type: "LINK", url });
-    }
-    addSharedLinkItem(url, "Sent to Phone");
-    document.getElementById("linkShareInput").value = "";
-  });
-  
-  function addSharedLinkItem(url, badgeText) {
-    const li = document.createElement("li");
-    li.innerHTML = `<a href="${url}" target="_blank" rel="noopener">${url}</a><span style="color:#2563eb;font-weight:600;">${badgeText}</span>`;
-    document.getElementById("sharedLinksList").prepend(li);
+    });
+
+    peer.on("open", function () {
+      setStatus(false, "Ready to pair • Code: " + currentCode);
+    });
+
+    peer.on("connection", function (conn) {
+      activeConn = conn;
+
+      conn.on("open", function () {
+        showDashboard("StudentOS Android");
+      });
+
+      conn.on("data", function (rawData) {
+        handleIncomingMessage(rawData);
+      });
+
+      conn.on("close", function () {
+        activeConn = null;
+        showPairingScreen();
+      });
+    });
+
+    peer.on("error", function (err) {
+      console.warn("PeerJS notice:", err);
+      if (err && err.type === "unavailable-id") {
+        // Collision — generate another fresh code automatically
+        startNewPairingSession();
+      }
+    });
   }
-  
-  // Presentation Remote Receiver
-  function simulateSlideCommand(action) {
-    if (!ensureActiveSession()) return;
-    applySlideCommand(action);
+
+  function handleIncomingMessage(rawData) {
+    if (isPaused) return;
+    let msg = rawData;
+    if (typeof rawData === "string") {
+      try { msg = JSON.parse(rawData); } catch (e) { return; }
+    }
+    if (!msg || !msg.type) return;
+
+    if (msg.type === "hello") {
+      showDashboard(msg.device || "StudentOS Android");
+    } else if (msg.type === "clipboard") {
+      const box = document.getElementById("clipboardInput");
+      if (box) box.value = msg.text || "";
+    } else if (msg.type === "link") {
+      const list = document.getElementById("receivedLinksList");
+      if (list && msg.url) {
+        const a = document.createElement("a");
+        a.href = msg.url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = msg.url;
+        a.style.display = "block";
+        a.style.marginTop = "6px";
+        list.prepend(a);
+      }
+    } else if (msg.type === "file") {
+      const list = document.getElementById("receivedFilesList");
+      if (list && msg.data) {
+        const link = document.createElement("a");
+        link.href = "data:" + (msg.mime || "application/octet-stream") + ";base64," + msg.data;
+        link.download = msg.name || "received_file";
+        link.textContent = "⬇ Download " + (msg.name || "file");
+        link.style.display = "block";
+        link.style.marginTop = "8px";
+        list.prepend(link);
+      }
+    } else if (msg.type === "presentation") {
+      const slideLabel = document.getElementById("slideStatusText");
+      if (slideLabel) {
+        slideLabel.textContent = "Last Remote Command: " + msg.command;
+      }
+    }
   }
-  
-  function applySlideCommand(action) {
-    if (action.includes("Next")) sessionState.slideNumber++;
-    if (action.includes("Previous") && sessionState.slideNumber > 1) sessionState.slideNumber--;
-    document.getElementById("slideCommandBadge").textContent = `Slide ${sessionState.slideNumber} • ${action}`;
+
+  function sendToPhone(obj) {
+    if (activeConn && activeConn.open && !isPaused) {
+      activeConn.send(JSON.stringify(obj));
+    }
   }
-  
-  // Start Free PeerJS Bridge on Load
-  initPeerBridge();
+
+  // Wire Buttons
+  if (btnNewCode) {
+    btnNewCode.addEventListener("click", startNewPairingSession);
+  }
+
+  if (btnCopyCode) {
+    btnCopyCode.addEventListener("click", function () {
+      if (!currentCode) return;
+      navigator.clipboard?.writeText(currentCode);
+      btnCopyCode.textContent = "Copied!";
+      setTimeout(() => (btnCopyCode.textContent = "Copy Code"), 1500);
+    });
+  }
+
+  if (btnSimulateConnect) {
+    btnSimulateConnect.addEventListener("click", function () {
+      showDashboard("Demo Preview Device");
+    });
+  }
+
+  // Dashboard Actions (PC -> Phone)
+  document.getElementById("btnSendClipboard")?.addEventListener("click", function () {
+    const text = document.getElementById("clipboardInput")?.value || "";
+    sendToPhone({ type: "clipboard", text });
+  });
+
+  document.getElementById("btnSendLink")?.addEventListener("click", function () {
+    const url = document.getElementById("linkInput")?.value.trim() || "";
+    if (url) sendToPhone({ type: "link", url });
+  });
+
+  document.getElementById("btnSendFile")?.addEventListener("click", function () {
+    const fileInput = document.getElementById("pcFileInput");
+    const file = fileInput?.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function () {
+      const base64 = String(reader.result).split(",")[1] || "";
+      sendToPhone({
+        type: "file",
+        name: file.name,
+        mime: file.type || "application/octet-stream",
+        size: file.size,
+        data: base64
+      });
+    };
+    reader.readAsDataURL(file);
+  });
+
+  document.getElementById("btnPauseSharing")?.addEventListener("click", function () {
+    isPaused = !isPaused;
+    this.textContent = isPaused ? "Resume Sharing" : "Pause Sharing";
+  });
+
+  document.getElementById("btnDisconnect")?.addEventListener("click", function () {
+    startNewPairingSession();
+  });
+
+  // Start immediately on page load
+  window.addEventListener("DOMContentLoaded", startNewPairingSession);
+  if (document.readyState !== "loading") {
+    startNewPairingSession();
+  }
+})();
