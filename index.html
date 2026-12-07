@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StudentOS — Connect Mobile with PC</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- Free QRCode.js CDN (Zero API keys or fees) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <!-- Free PeerJS WebRTC DataChannel Bridge (Real-time PC <-> Phone sync) -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">PC</div>
+        <div>
+          <h1>Connect Mobile with PC</h1>
+          <p class="subtitle">StudentOS Web Companion • Local &amp; Test Bridge</p>
+        </div>
+      </div>
+
+      <div id="connectionPill" class="status-pill status-offline">
+        <span class="dot"></span>
+        <span id="connectionStatusText">Waiting for Phone</span>
+      </div>
+    </header>
+
+    <!-- VIEW 1: PAIRING SCREEN (PC Generates QR & Temp Code) -->
+    <main id="pairingView" class="grid-two">
+      <!-- Card A: Link Mobile with PC (QR + Temporary Code) -->
+      <section class="card">
+        <div class="card-header">
+          <span class="tag tag-blue">Link Mobile with PC</span>
+          <h2>Pair Your Android Phone</h2>
+          <p>Open <strong>StudentOS → Connect Mobile with PC</strong> on your phone and scan this QR code or enter the temporary code.</p>
+        </div>
+
+        <div class="qr-stage">
+          <div id="qrcode" class="qr-box"></div>
+          <div class="qr-meta">
+            <label for="pcNameInput">PC Display Name</label>
+            <div class="inline-row">
+              <input id="pcNameInput" type="text" value="DESKTOP-STUDENTOS" maxlength="24" />
+              <button id="btnRegenerate" class="btn btn-secondary" type="button">Refresh</button>
+            </div>
+
+            <div class="temp-code-card">
+              <span class="code-label">TEMPORARY CONNECTION CODE</span>
+              <div id="tempCodeDisplay" class="code-value">A7K9-2M</div>
+              <small id="codeTimerText">Valid for active pairing session • No account required</small>
+            </div>
+          </div>
+        </div>
+
+        <!-- Payload Inspector & Test Simulator for Developers -->
+        <details class="dev-details">
+          <summary>Inspect Raw QR JSON Payload &amp; Test Handshake</summary>
+          <pre id="rawPayloadPreview" class="payload-box"></pre>
+          <div class="inline-row" style="margin-top: 10px;">
+            <button id="btnCopyPayload" class="btn btn-secondary" type="button">Copy JSON</button>
+            <button id="btnSimulatePhoneConnect" class="btn btn-primary" type="button">Test Phone Connection →</button>
+          </div>
+        </details>
+      </section>
+
+      <!-- Card B: Control Your Device Remotely (Coming Soon) -->
+      <section class="card card-muted">
+        <div class="card-header">
+          <span class="tag tag-amber">Coming Soon</span>
+          <h2>Control Your Device Remotely</h2>
+          <p>Access and control your connected phone or PC screen remotely from another device.</p>
+        </div>
+
+        <div class="coming-soon-box">
+          <div class="remote-icon">🖥️ ↔ 📱</div>
+          <h3>Remote Desktop Experience Reserved</h3>
+          <p>This section is reserved for the upcoming StudentOS Remote Control module. Use <strong>Link Mobile with PC</strong> on the left for pairing, file transfers, clipboard sync, link sharing, and presentation control.</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- VIEW 2: CONNECTED WORKSPACE (Shown Once Phone Links) -->
+    <main id="workspaceView" class="hidden">
+      <!-- Privacy & Session Control Bar -->
+      <section class="card privacy-bar">
+        <div>
+          <h2 id="connectedDeviceTitle">Connected to Android Phone</h2>
+          <p id="privacyStatusDesc">Session active &amp; encrypted. You control what is shared.</p>
+        </div>
+        <div class="btn-group">
+          <button id="btnPauseSharing" class="btn btn-secondary" type="button">Pause Sharing</button>
+          <button id="btnQuickDisconnect" class="btn btn-danger" type="button">Quick Disconnect</button>
+        </div>
+      </section>
+
+      <div class="grid-two">
+        <!-- Feature 2: Two-Way File Transfer -->
+        <section class="card">
+          <h3>Two-Way File Transfer (PC ↔ Mobile)</h3>
+          <p class="muted">Select files on your PC to send to your phone, or test receiving files.</p>
+
+          <label class="dropzone" for="pcFileInput">
+            <input id="pcFileInput" type="file" multiple hidden />
+            <strong>Click to Browse Files on PC</strong>
+            <span>Supports multiple files • Resume &amp; Cancel ready</span>
+          </label>
+
+          <div id="transferProgressBox" class="progress-panel hidden">
+            <div class="progress-top">
+              <span id="transferFileName">Sending file...</span>
+              <span id="transferPercent">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="transferFill" class="progress-fill"></div>
+            </div>
+            <div class="btn-group" style="margin-top: 8px;">
+              <button id="btnPauseResumeTransfer" class="btn btn-secondary btn-sm" type="button">Pause</button>
+              <button id="btnCancelTransfer" class="btn btn-danger btn-sm" type="button">Cancel</button>
+            </div>
+          </div>
+          
+          <p id="peerBridgeStatus" class="feedback-text">Initializing free WebRTC bridge...</p>
+          <ul id="transferHistoryList" class="item-list"></ul>
+        </section>
+
+        <!-- Feature 3 & 4: Two-Way Clipboard Sync & Instant Link Sharing -->
+        <section class="card">
+          <h3>Two-Way Clipboard Sync</h3>
+          <p class="muted">Manual privacy-first sync—clipboard is never read without your click.</p>
+          <textarea id="clipboardTextarea" rows="3" placeholder="Type or paste text on PC to send to phone clipboard..."></textarea>
+          <div class="btn-group" style="margin-top: 8px;">
+            <button id="btnSendClipboard" class="btn btn-primary" type="button">Send Text to Phone</button>
+            <button id="btnReadPcClipboard" class="btn btn-secondary" type="button">Paste from PC Clipboard</button>
+          </div>
+          <p id="clipboardFeedback" class="feedback-text"></p>
+
+          <hr class="divider" />
+
+          <h3>Instant Link Sharing</h3>
+          <p class="muted">Send LMS pages, lectures, articles, or YouTube links to open on mobile.</p>
+          <div class="inline-row">
+            <input id="linkShareInput" type="url" placeholder="https://lms.university.edu/lecture-1" />
+            <button id="btnSendLink" class="btn btn-primary" type="button">Send Link</button>
+          </div>
+          <ul id="sharedLinksList" class="item-list"></ul>
+        </section>
+      </div>
+
+      <!-- Feature 6: Presentation Remote Live Monitor -->
+      <section class="card" style="margin-top: 18px;">
+        <div class="privacy-bar">
+          <div>
+            <h3>Presentation Remote Receiver</h3>
+            <p class="muted">Displays live slide commands sent from your phone (Previous, Start/Pause, Next, Exit).</p>
+          </div>
+          <div id="slideCommandBadge" class="slide-badge">Slide 1 • Ready</div>
+        </div>
+        <div class="btn-group" style="margin-top: 10px;">
+          <button class="btn btn-secondary btn-sm" type="button" onclick="simulateSlideCommand('Previous Slide')">← Prev (Test)</button>
+          <button class="btn btn-primary btn-sm" type="button" onclick="simulateSlideCommand('Start / Pause Presentation')">▶/⏸ Start/Pause (Test)</button>
+          <button class="btn btn-secondary btn-sm" type="button" onclick="simulateSlideCommand('Next Slide')">Next → (Test)</button>
+          <button class="btn btn-danger btn-sm" type="button" onclick="simulateSlideCommand('Exit Presentation')">Exit (Test)</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
