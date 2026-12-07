@@ -7,8 +7,11 @@
   <link rel="stylesheet" href="style.css" />
   <!-- Free QRCode.js CDN (Zero API keys or fees) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-  <!-- Free PeerJS WebRTC DataChannel Bridge (Real-time PC <-> Phone sync) -->
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- Free PeerJS WebRTC DataChannel Bridge via jsDelivr (Unrestricted CDN + fallback) -->
+  <script
+    src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"
+    onerror="this.onerror=null;this.src='https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';"
+  ></script>
 </head>
 <body>
   <div class="app-shell">
@@ -121,7 +124,7 @@
               <button id="btnCancelTransfer" class="btn btn-danger btn-sm" type="button">Cancel</button>
             </div>
           </div>
-          
+
           <p id="peerBridgeStatus" class="feedback-text">Initializing free WebRTC bridge...</p>
           <ul id="transferHistoryList" class="item-list"></ul>
         </section>
