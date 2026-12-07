@@ -1,6 +1,6 @@
-// StudentOS — Connect Mobile with PC Web Companion (Matched 100% to index.html IDs)
+// StudentOS — Connect Mobile with PC Web Companion (Complete Updated app.js)
 (function () {
-  const CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // Ambiguity-free characters
+  const CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // Ambiguity-free characters (no 0/O or 1/I)
   let peer = null;
   let activeConn = null;
   let currentCode = "";
@@ -8,7 +8,7 @@
   let isPaused = false;
   let slideNumber = 1;
 
-  // Exact DOM references from your index.html
+  // Exact DOM references from index.html
   const pairingView = document.getElementById("pairingView");
   const workspaceView = document.getElementById("workspaceView");
   const connectionPill = document.getElementById("connectionPill");
@@ -77,7 +77,7 @@
       }
     }
 
-    // Fallback image if CDN was blocked
+    // Zero-dependency fallback image if CDN script was blocked
     const img = document.createElement("img");
     img.src = "https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=" + encodeURIComponent(text);
     img.alt = "StudentOS QR Code";
@@ -109,7 +109,7 @@
   function switchToPairing() {
     if (workspaceView) workspaceView.classList.add("hidden");
     if (pairingView) pairingView.classList.remove("hidden");
-    setStatusPill(false, "Waiting for Phone (" + formatDisplayCode(currentCode) + ")");
+    setStatusPill(false, "Connecting Signaling • Code: " + formatDisplayCode(currentCode));
   }
 
   function generateNewSession() {
@@ -148,17 +148,22 @@
     switchToPairing();
 
     if (typeof Peer === "undefined") {
-      setStatusPill(false, "Code Ready: " + formatDisplayCode(currentCode));
+      setStatusPill(false, "PeerJS Script Blocked • Code: " + formatDisplayCode(currentCode));
       return;
     }
 
     const peerId = "studentos-pc-" + currentCode;
     peer = new Peer(peerId, {
+      host: "0.peerjs.com",
+      port: 443,
+      path: "/",
+      secure: true,
       debug: 1,
       config: {
         iceServers: [
           { urls: "stun:stun.l.google.com:19302" },
-          { urls: "stun:stun1.l.google.com:19302" }
+          { urls: "stun:stun1.l.google.com:19302" },
+          { urls: "stun:global.stun.twilio.com:3478" }
         ]
       }
     });
@@ -180,14 +185,21 @@
 
       conn.on("close", function () {
         activeConn = null;
-        switchToPairing();
+        generateNewSession();
       });
+    });
+
+    peer.on("disconnected", function () {
+      setStatusPill(false, "Reconnecting Signaling...");
+      try { peer.reconnect(); } catch (e) {}
     });
 
     peer.on("error", function (err) {
       console.warn("PeerJS error:", err);
       if (err && err.type === "unavailable-id") {
         generateNewSession();
+      } else {
+        setStatusPill(false, "Signaling Blocked (" + (err?.type || "network") + ")");
       }
     });
   }
@@ -249,7 +261,7 @@
     sharedLinksList.prepend(li);
   }
 
-  // Presentation Remote Receiver (also used by your inline onclick test buttons)
+  // Presentation Remote Receiver
   window.simulateSlideCommand = function (cmd) {
     if (cmd.includes("Prev") && slideNumber > 1) slideNumber--;
     if (cmd.includes("Next")) slideNumber++;
